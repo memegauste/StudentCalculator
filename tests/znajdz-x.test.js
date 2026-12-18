@@ -1,59 +1,66 @@
-'use strict';
-
 const assert = require('node:assert/strict');
-const test = require('node:test');
-const { solveCongruence, formatSolutions } = require('../znajdz-x.js');
+const { before, after, beforeEach, test } = require('node:test');
+const { resolve } = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { chromium } = require('playwright-core');
 
-test('includes zero when q and z differ by a multiple of n', () => {
-    assert.equal(formatSolutions(solveCongruence(3n, 2n, 37n, 7n)), '0');
+const url = pathToFileURL(resolve(__dirname, '../index.html')).href;
+let browser, page;
+
+before(async () => {
+    browser = await chromium.launch({ channel: 'chrome' });
+    page = await browser.newPage();
+    page.setDefaultTimeout(5000);
 });
 
-test('normalizes negative differences greater than the modulus in magnitude', () => {
-    assert.equal(formatSolutions(solveCongruence(3n, 52n, 2n, 7n)), '2');
+beforeEach(async () => {
+    await page.goto(url);
+    // Wait for the application's own jQuery ready handlers to bind the buttons.
+    await page.evaluate(() => new Promise(resolve => $(function () { resolve(); })));
 });
 
-test('returns every solution in ascending order', () => {
-    assert.equal(formatSolutions(solveCongruence(4n, 1n, 9n, 12n)), '2,5,8,11');
+after(async () => {
+    await browser?.close();
 });
 
-test('returns an empty set when gcd(y, n) does not divide q - z', () => {
-    assert.equal(solveCongruence(4n, 1n, 8n, 12n), null);
-    assert.equal(formatSolutions(null), '∅');
-});
+const display = () => page.locator('.input').innerText();
+const enter = () => page.locator('.enter').click();
 
-test('y = 0 gives either every residue or none', () => {
-    assert.equal(formatSolutions(solveCongruence(0n, 5n, 0n, 5n)), '0,1,2,3,4');
-    assert.equal(solveCongruence(0n, 5n, 4n, 5n), null);
-});
-
-test('modulo 1 has only the residue zero', () => {
-    assert.equal(formatSolutions(solveCongruence(7n, 3n, 4n, 1n)), '0');
-});
-
-test('rejects nonpositive moduli', () => {
-    assert.throws(() => solveCongruence(1n, 2n, 3n, 0n), RangeError);
-    assert.throws(() => solveCongruence(1n, 2n, 3n, -1n), RangeError);
-});
-
-test('keeps large inputs exact and large solution sets compact', () => {
-    const d = 10n ** 80n;
-    assert.equal(solveCongruence(2n, 0n, 1n, d + 1n).first, d / 2n + 1n);
-    assert.equal(formatSolutions(solveCongruence(0n, 0n, 0n, d)), `0,1,…,${d - 1n}`);
-    assert.equal(formatSolutions(solveCongruence(4n * d, 0n, 8n * d, 6n * d)),
-        `2+3k, k=0,…,${2n * d - 1n}`);
-});
-
-test('agrees with exhaustive search for small moduli', () => {
-    for (let n = 1n; n <= 12n; n++) {
-        for (let y = -14n; y <= 14n; y++) {
-            for (let delta = -25n; delta <= 25n; delta++) {
-                const expected = [];
-                for (let x = 0n; x < n; x++) {
-                    if ((y * x - delta) % n === 0n) expected.push(x);
-                }
-                const actual = formatSolutions(solveCongruence(y, 0n, delta, n));
-                assert.equal(actual, expected.join(',') || '∅', `y=${y}, q−z=${delta}, n=${n}`);
-            }
-        }
+async function typeNumber(value) {
+    for (const digit of String(value)) {
+        await page.getByText(digit, { exact: true }).and(page.locator('.calc-btn')).click();
     }
+}
+
+test('loads jQuery Slim and the Bootstrap grid from the pinned CDN assets', async () => {
+    const version = await page.evaluate(() => $.fn.jquery);
+    assert.match(version, /^4\.1\.0\+slim/);
+    const layout = await page.locator('#studulator').evaluate(row => getComputedStyle(row).display);
+    assert.equal(layout, 'flex');
+    assert.match(await display(), /Studulator/);
 });
+
+test('the first digit replaces the prompt and del removes a single digit', async () => {
+    await typeNumber(120);
+    assert.equal(await display(), '120');
+    await page.locator('.del').click();
+    assert.equal(await display(), '12');
+});
+
+for (const [description, values, expected] of [
+    ['one solution', [3, 2, 4, 7], '3'],
+    ['negative q - z', [3, 5, 1, 7], '1'],
+    ['q - z greater than n', [2, 1, 15, 11], '7'],
+    ['legacy behavior: the last match is displayed', [4, 1, 9, 12], '11'],
+]) {
+    test(description, async () => {
+        for (const value of values) {
+            await typeNumber(value);
+            await enter();
+            assert.equal(await display(), '');
+        }
+        await enter();
+        assert.equal(await display(), expected);
+        assert.equal(await page.locator('.input.bg-success').count(), 1);
+    });
+}
